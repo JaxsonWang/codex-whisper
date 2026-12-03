@@ -1,7 +1,7 @@
 {
   "name": "codex-whisper",
-  "version": "1.0.0",
-  "description": "Model-aware Codex lifecycle hooks that inject tailored personas and editing rules for non-GPT models while keeping GPT models untouched.",
+  "version": "1.1.0",
+  "description": "Model-aware Codex lifecycle hooks with dynamic <prefix>-persona.md matching and shared rules for non-GPT models while keeping GPT models untouched.",
   "author": {
     "name": "Jaxson Wang",
     "url": "https://github.com/JaxsonWang"
@@ -14,14 +14,15 @@
     "hooks",
     "gemini",
     "claude",
+    "deepseek",
     "prompts",
     "persona"
   ],
   "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "Codex Whisper",
-    "shortDescription": "Per-model persona & rules for non-GPT models",
-    "longDescription": "Lightweight Codex lifecycle hooks that whisper tailored personas for Gemini and file-link, progress, and apply_patch editing rules for non-GPT models (Gemini, Claude, DeepSeek, etc.) while leaving OpenAI GPT models untouched.",
+    "shortDescription": "Dynamic per-model personas & rules for non-GPT models",
+    "longDescription": "Lightweight Codex lifecycle hooks that inject shared file-link, progress, and apply_patch rules for non-GPT models plus dynamic <prefix>-persona.md matching (e.g. gemini-persona.md, deepseek-persona.md) while keeping GPT models untouched.",
     "developerName": "Jaxson Wang",
     "category": "Developer Tools",
     "capabilities": [

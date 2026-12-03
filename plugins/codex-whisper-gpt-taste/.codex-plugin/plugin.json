@@ -1,0 +1,35 @@
+{
+  "name": "codex-whisper-gpt-taste",
+  "version": "1.0.0",
+  "description": "Optional GPT-only bridge for a local NB-Corp/gpt-with-taste checkout so Gemini, Claude, and DeepSeek stay untouched.",
+  "author": {
+    "name": "Jaxson Wang",
+    "url": "https://github.com/JaxsonWang"
+  },
+  "homepage": "https://github.com/JaxsonWang/codex-whisper",
+  "repository": "https://github.com/JaxsonWang/codex-whisper",
+  "license": "MIT",
+  "keywords": [
+    "codex",
+    "hooks",
+    "gpt",
+    "gpt-with-taste",
+    "bridge"
+  ],
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "Codex Whisper: GPT Taste Bridge",
+    "shortDescription": "Optional GPT-only bridge for upstream NB-Corp/gpt-with-taste",
+    "longDescription": "Lightweight optional bridge for Codex Whisper. Bundles zero third-party prompts; delegates directly to your local NB-Corp/gpt-with-taste checkout strictly for OpenAI GPT/Codex/o-series models so Gemini, Claude, and DeepSeek stay untouched.",
+    "developerName": "Jaxson Wang",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Lifecycle hooks"
+    ],
+    "websiteURL": "https://github.com/JaxsonWang/codex-whisper",
+    "brandColor": "#D97706",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/logo.png",
+    "logoDark": "./assets/logo.png"
+  }
+}

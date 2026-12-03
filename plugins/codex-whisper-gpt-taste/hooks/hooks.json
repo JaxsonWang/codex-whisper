@@ -1,0 +1,52 @@
+{
+  "description": "Optional GPT-only bridge that delegates to a locally installed NB-Corp/gpt-with-taste checkout.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/scripts/gpt-taste-bridge.mjs\"",
+            "timeout": 15,
+            "additionalContextLimit": 10000
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/scripts/gpt-taste-bridge.mjs\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/scripts/gpt-taste-bridge.mjs\"",
+            "timeout": 15,
+            "additionalContextLimit": 10000
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(?:(?:multi_agent_v1|collaboration)\\.?)?wait_agent$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/scripts/gpt-taste-bridge.mjs\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -8,7 +8,19 @@
       "name": "codex-whisper",
       "source": {
         "source": "local",
-        "path": "./"
+        "path": "./plugins/codex-whisper"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "codex-whisper-gpt-taste",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-whisper-gpt-taste"
       },
       "policy": {
         "installation": "AVAILABLE",

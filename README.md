@@ -1,38 +1,86 @@
 # codex-whisper
 
-Give every non-GPT model in Codex its own voice and reflexes — lightweight lifecycle hooks for Gemini, Claude, DeepSeek, and other non-GPT models, with zero overhead for GPT.
+Give every model in Codex its own voice and reflexes — modular lifecycle hooks with dynamic `<prefix>-persona.md` matching for non-GPT models, plus an optional zero-copy GPT-only bridge for upstream [NB-Corp/gpt-with-taste](https://github.com/NB-Corp/gpt-with-taste).
 
-面向 Codex / ChatGPT 桌面端的按模型分流 Hook：在会话启动、发消息与子代理启动时，悄悄给不同模型塞入各自最顺手的提示词片段，同时让 GPT / OpenAI 原生模型保持清爽。
+面向 Codex / ChatGPT 桌面端的按模型分流 Hook 插件市场：核心插件负责非 GPT 模型的共享规则与按文件名动态匹配的模型人设；另提供一个**完全可选、零搬运**的桥接插件，只对 OpenAI GPT 模型调用本机安装的官方 [GPT with Taste](https://github.com/NB-Corp/gpt-with-taste)，本仓库不复制任何第三方提示词
 
-## 分流规则
+## 包含的两个插件（可按需单装）
+
+| 插件 | 定位 | 适用模型 | 说明 |
+| --- | --- | --- | --- |
+| `codex-whisper` | 核心插件（推荐） | 非 GPT 模型（`gemini-*`、`claude-*`、`deepseek-*` 等） | 合并注入 `non-gpt.md`（文件链接 + 长任务进度 + `apply_patch` 编辑规则），并按 `<prefix>-persona.md` 动态加载人设 |
+| `codex-whisper-gpt-taste` | 可选桥接插件 | 仅 OpenAI 原生模型（`gpt-*`、`codex-*`、`o1`/`o3`/`o4` 等） | 不内置第三方提示词，仅在 GPT 模型下按需调用本机官方 `~/.codex/gpt-with-taste`；非 GPT 模型零感知、零 token 消耗 |
+
+## 分流细节
 
 | 模型族                                                   | `SessionStart`（开新对话 / 恢复 / 压缩）                                | `UserPromptSubmit`（每轮发消息） | `SubagentStart`（子代理）     |
 | -------------------------------------------------------- | ----------------------------------------------------------------------- | -------------------------------- | ----------------------------- |
-| **OpenAI 原生**（`gpt-*`、`codex-*`、`o1`/`o3`/`o4` 等） | 跳过                                                                    | 跳过                             | 跳过                          |
-| **Gemini**（`gemini-*`）                                 | 注入文件链接 + 长任务进度 + `apply_patch` 编辑规则 + 「轻松搭子风」人设 | 仅追加轻量人设（不重复塞长规则） | 仅注入 `apply_patch` 编辑规则 |
-| **其他非 GPT**（`claude-*`、`deepseek-*` 等）            | 注入文件链接 + 长任务进度 + `apply_patch` 编辑规则                      | 跳过（省 token）                 | 仅注入 `apply_patch` 编辑规则 |
+| **OpenAI 原生**（`gpt-*`、`codex-*`、`o1`/`o3`/`o4` 等） | 核心插件跳过；若装了可选桥接插件且本机有官方 `gpt-with-taste` 则加载 `main.md` | 若启用桥接则委托上游 `steer.mjs` | 若启用桥接则加载 `sub.md` + 上游 `sub-steer` |
+| **Gemini**（`gemini-*`）                                 | 注入 `shared/non-gpt.md` + 命中的 `personas/gemini*-persona.md`         | 仅追加命中的人设                 | 仅注入 `shared/non-gpt.md`    |
+| **DeepSeek / Claude 等其他非 GPT**                       | 注入 `shared/non-gpt.md` + 命中的 `personas/<prefix>-persona.md`（如有） | 若命中人设则追加，否则跳过       | 仅注入 `shared/non-gpt.md`    |
+
+## 动态人设命名约定（`<prefix>-persona.md`）
+
+`codex-whisper` 不把模型名写死在代码里，只要按 `<prefix>-persona.md` 命名放入 `personas/` 目录，就会按**模型名前缀（不区分大小写，自动兼容 `google/gemini-2.5-pro` 这类带提供商前缀的模型名）**自动匹配：
+
+- `gemini-persona.md` → 匹配所有 `gemini` 开头的模型（如 `gemini-4-neon`、`gemini-4-carbon`、`gemini-4-hydrogen`）
+- `deepseek-persona.md` → 匹配所有 `deepseek` 开头的模型（如 `deepseek-v4.1-flash`、`deepseek-r1`）
+- `claude-persona.md` → 匹配所有 `claude` 开头的模型（如 `claude-opus-5-5`、`claude-sonnet-5-5`）
+- `gemini-4-neon-persona.md` → 比 `gemini-persona.md` 更具体，同时存在时优先匹配**前缀最长**的那一份
+- 放一个空文件（如空的 `gemini-4-neon-persona.md` 或 `~/.codex/codex-whisper/personas/gemini-persona.md`）→ 显式关闭该前缀的内置人设
 
 ## 目录结构
 
-- `.agents/plugins/marketplace.json`：Codex 插件市场清单（支持直接通过 Git 仓库安装）。
-- `.codex-plugin/plugin.json`：Codex 插件元信息、图标与生命周期钩子声明。
-- `assets/`：插件市场与输入框图标（`logo.png`、`icon.png`）。
-- `hooks/hooks.json`：插件内置钩子清单（使用 `${PLUGIN_ROOT}`，跨设备无需硬编码路径）。
-- `hooks/model-rules.mjs`：零依赖 Node.js Hook 入口，根据 `hook_event_name`、`model`、`agent_id` 动态拼接文案。
-- `hooks/gemini-persona.md`：Gemini 主对话的「轻松搭子风」人设。
-- `hooks/non-gpt-main.md`：非 GPT 主对话用的文件 Markdown 链接与长任务进度播报规则。
-- `hooks/non-gpt-file-editing.md`：非 GPT 主对话与子代理共用的 `apply_patch <<'EOF'` 文件编辑规则（让 Codex 正确拦截并记录原生 diff）。
-- `install.mjs`：可选的独立用户层安装脚本，将 `hooks/*` 复制到 `$CODEX_HOME/hooks/` 并合并 `$CODEX_HOME/hooks.json`。
+```text
+codex-whisper/
+├── .agents/plugins/marketplace.json               # 双插件市场清单
+├── plugins/
+│   ├── codex-whisper/                             # 核心插件（非 GPT 规则 + 动态人设）
+│   │   ├── .codex-plugin/plugin.json
+│   │   ├── assets/                                # 靛蓝声波图标（icon.png / logo.png）
+│   │   ├── hooks/
+│   │   │   ├── hooks.json
+│   │   │   └── scripts/
+│   │   │       ├── model-rules.mjs
+│   │   │       └── lib/model-match.mjs
+│   │   └── prompts/
+│   │       ├── shared/non-gpt.md                  # 合并后的非 GPT 通用规则
+│   │       └── personas/gemini-persona.md         # 默认 Gemini 人设示例
+│   └── codex-whisper-gpt-taste/                   # 可选桥接插件（不含第三方提示词）
+│       ├── .codex-plugin/plugin.json
+│       ├── assets/                                # 暖金钢笔图标（icon.png / logo.png）
+│       └── hooks/
+│           ├── hooks.json
+│           └── scripts/
+│               ├── gpt-taste-bridge.mjs           # 仅在 GPT 模型下委托本机官方 gpt-with-taste
+│               └── lib/model-match.mjs
+├── install.mjs                                    # 可选的本地用户层安装脚本
+├── test/model-rules.test.mjs
+└── LICENSE
+```
 
 ## 安装与使用
 
-需要 Node.js 18+（建议 Node 20+）。
+需要 Node.js 18+（建议 Node 20+）
 
-### 方式一：通过 Codex 插件市场安装
+### 方式一：通过 Codex 插件市场安装（推荐）
 
 ```bash
+# 1. 添加插件市场
 codex plugin marketplace add https://github.com/JaxsonWang/codex-whisper.git
+
+# 2. 安装核心插件（非 GPT 规则 + 动态人设）
 codex plugin add codex-whisper@codex-whisper
+```
+
+如果你还想**可选开启**仅限 GPT 模型的 [GPT with Taste](https://github.com/NB-Corp/gpt-with-taste)：
+
+```bash
+# 3. 从官方上游克隆 gpt-with-taste 到默认位置（若本机已有可跳过）
+git clone --depth 1 https://github.com/NB-Corp/gpt-with-taste.git ~/.codex/gpt-with-taste
+
+# 4. 安装轻量 GPT-only 桥接插件
+codex plugin add codex-whisper-gpt-taste@codex-whisper
 ```
 
 更新插件市场快照：
@@ -41,28 +89,43 @@ codex plugin add codex-whisper@codex-whisper
 codex plugin marketplace upgrade codex-whisper
 ```
 
-### 方式二：直接安装为本地用户层 Hook
+### 方式二：直接安装为本地用户层 Hook（分层目录）
 
 ```bash
+# 仅安装核心模块（安装到 ~/.codex/hooks/codex-whisper/core/）
 node install.mjs
+
+# 可选：自动拉取官方 NB-Corp/gpt-with-taste（若本机已有则直接复用）并启用 GPT-only 桥接
+node install.mjs --with-gpt-taste
+
+# 可选：指向本机自定义路径的 gpt-with-taste 克隆
+node install.mjs --with-gpt-taste --gpt-taste-dir /path/to/gpt-with-taste
+
+# 后续想移除可选桥接（不会删你的上游 gpt-with-taste 目录）
+node install.mjs --without-gpt-taste
 ```
 
-> 注意：插件方式与本地 `install.mjs` 方式二选一即可；如果两种同时开启，Codex 会把钩子各执行一遍。
+> 注意：插件方式与本地 `install.mjs` 方式二选一即可；启用 GPT-only 桥接后，建议移除 `~/.codex/config.toml` 里全局的 `model_instructions_file` 与旧的 `gpt-with-taste` 插件，避免 GPT 重复加载、非 GPT 被全局覆盖
 
 安装完成后：
 
-1. 打开 ChatGPT 桌面端 **设置 → 钩子（Hooks）**（或在 Codex CLI 中运行 `/hooks`），将新增的 3 条 `model-rules.mjs` 钩子点击 **信任**。
-2. 如果你此前把文件链接、`Long-Running Task Progress`、`File Editing` 写在了全局 `~/.codex/AGENTS.md` 里，建议删掉重复段落，避免非 GPT 模型收到两份规则、GPT 模型白耗 token。
+1. 打开 ChatGPT 桌面端 **设置 → 钩子（Hooks）**（或在 Codex CLI 中运行 `/hooks`），将新增的钩子点击 **信任**
+2. 如果此前把文件链接、`Long-Running Task Progress`、`File Editing` 写在了全局 `~/.codex/AGENTS.md` 里，建议删掉重复段落，避免非 GPT 模型收到两份规则、GPT 模型白耗 token
 
-## 自定义文案
+## 自定义人设与共享规则（插件升级不丢失）
 
-脚本与提示词文案是拆开的：
+无论用插件市场还是本地脚本安装，`codex-whisper` 都会优先读取用户覆盖目录 `~/.codex/codex-whisper/`（也可用环境变量 `CODEX_WHISPER_PROMPTS_DIR` 指定其他位置），再回退到插件内置目录：
 
-- **用户层安装**：直接编辑 `~/.codex/hooks/` 下的 3 个 `.md` 文件即可，无需改动脚本。
-- **插件方式安装**：修改仓库中的 `hooks/*.md` 并推送后更新插件，或直接 fork 本仓库改成自己的文案。
+- 新增人设：直接创建 `~/.codex/codex-whisper/personas/deepseek-persona.md` 或 `claude-persona.md`，下轮对话立即生效
+- 覆盖内置人设：创建同名的 `~/.codex/codex-whisper/personas/gemini-persona.md`（放空文件即可关闭内置人设）
+- 覆盖非 GPT 共享规则：创建 `~/.codex/codex-whisper/shared/non-gpt.md`
 
 ## 运行测试
 
 ```bash
 node --test test/model-rules.test.mjs
 ```
+
+## 协议
+
+本项目采用 [MIT License](./LICENSE)；可选桥接模式面向用户自行从官方仓库安装的 [NB-Corp/gpt-with-taste](https://github.com/NB-Corp/gpt-with-taste)，本仓库不分发其提示词或源码
