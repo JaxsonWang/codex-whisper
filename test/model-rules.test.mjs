@@ -97,3 +97,33 @@ test('install.mjs merges hooks.json idempotently while preserving unrelated hook
     fs.rmSync(tempHome, { recursive: true, force: true });
   }
 });
+
+test('Codex plugin and marketplace manifests reference valid local assets and hooks', () => {
+  const marketplace = JSON.parse(fs.readFileSync(path.join(root, '.agents/plugins/marketplace.json'), 'utf8'));
+  const plugin = JSON.parse(fs.readFileSync(path.join(root, '.codex-plugin/plugin.json'), 'utf8'));
+  const hooksConfig = JSON.parse(fs.readFileSync(path.join(root, plugin.hooks), 'utf8'));
+
+  assert.equal(marketplace.name, 'codex-whisper');
+  assert.equal(marketplace.plugins[0].name, plugin.name);
+  assert.equal(marketplace.plugins[0].source.source, 'local');
+  assert.equal(marketplace.plugins[0].source.path, './');
+
+  for (const rel of [plugin.hooks, plugin.interface.logo, plugin.interface.logoDark, plugin.interface.composerIcon]) {
+    assert.ok(rel.startsWith('./'), `Expected ./-prefixed path: ${rel}`);
+    assert.ok(fs.existsSync(path.join(root, rel)), `Missing referenced file: ${rel}`);
+  }
+
+  for (const eventName of ['SessionStart', 'UserPromptSubmit', 'SubagentStart']) {
+    const cmd = hooksConfig.hooks[eventName][0].hooks[0].command;
+    assert.match(cmd, /\$\{PLUGIN_ROOT\}\/hooks\/model-rules\.mjs/);
+  }
+
+  const cmd = hooksConfig.hooks.SessionStart[0].hooks[0].command;
+  const out = JSON.parse(execSync(cmd, {
+    env: { ...process.env, PLUGIN_ROOT: root },
+    input: JSON.stringify({ hook_event_name: 'SessionStart', model: 'gemini-4-neon' }),
+    encoding: 'utf8',
+  }));
+  assert.match(out.hookSpecificOutput.additionalContext, /轻松搭子风/);
+  assert.match(out.hookSpecificOutput.additionalContext, /## File Editing/);
+});
