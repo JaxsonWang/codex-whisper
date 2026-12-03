@@ -21,13 +21,13 @@ Give every model in Codex its own voice and reflexes — modular lifecycle hooks
 
 ## 动态人设命名约定（`<prefix>-persona.md`）
 
-`codex-whisper` 不把模型名写死在代码里，只要按 `<prefix>-persona.md` 命名放入 `personas/` 目录，就会按**模型名前缀（不区分大小写，自动兼容 `google/gemini-2.5-pro` 这类带提供商前缀的模型名）**自动匹配：
+`codex-whisper` 不把模型名写死在代码里，只要按 `<prefix>-persona.md` 命名放入 `~/.codex/codex-whisper/personas/` 目录，就会按**模型名前缀（不区分大小写，自动兼容 `google/gemini-2.5-pro` 这类带提供商前缀的模型名）**自动匹配：
 
 - `gemini-persona.md` → 匹配所有 `gemini` 开头的模型（如 `gemini-4-neon`、`gemini-4-carbon`、`gemini-4-hydrogen`）
 - `deepseek-persona.md` → 匹配所有 `deepseek` 开头的模型（如 `deepseek-v4.1-flash`、`deepseek-r1`）
 - `claude-persona.md` → 匹配所有 `claude` 开头的模型（如 `claude-opus-5-5`、`claude-sonnet-5-5`）
 - `gemini-4-neon-persona.md` → 比 `gemini-persona.md` 更具体，同时存在时优先匹配**前缀最长**的那一份
-- 放一个空文件（如空的 `gemini-4-neon-persona.md` 或 `~/.codex/codex-whisper/personas/gemini-persona.md`）→ 显式关闭该前缀的内置人设
+- 直接删掉对应的 `*-persona.md`（或放空文件）→ 关闭该前缀的人设，不会回退到隐藏缓存
 
 ## 目录结构
 
@@ -43,7 +43,7 @@ codex-whisper/
 │   │   │   └── scripts/
 │   │   │       ├── model-rules.mjs
 │   │   │       └── lib/model-match.mjs
-│   │   └── prompts/
+│   │   └── prompts/                               # 默认模板（首次运行时自动初始化到 ~/.codex/codex-whisper/）
 │   │       ├── shared/non-gpt.md                  # 合并后的非 GPT 通用规则
 │   │       └── personas/gemini-persona.md         # 默认 Gemini 人设示例
 │   └── codex-whisper-gpt-taste/                   # 可选桥接插件（不含第三方提示词）
@@ -92,7 +92,7 @@ codex plugin marketplace upgrade codex-whisper
 ### 方式二：直接安装为本地用户层 Hook（分层目录）
 
 ```bash
-# 仅安装核心模块（安装到 ~/.codex/hooks/codex-whisper/core/）
+# 仅安装核心模块（脚本装到 ~/.codex/hooks/codex-whisper/core/，默认提示词同步初始化到 ~/.codex/codex-whisper/）
 node install.mjs
 
 # 可选：自动拉取官方 NB-Corp/gpt-with-taste（若本机已有则直接复用）并启用 GPT-only 桥接
@@ -112,13 +112,16 @@ node install.mjs --without-gpt-taste
 1. 打开 ChatGPT 桌面端 **设置 → 钩子（Hooks）**（或在 Codex CLI 中运行 `/hooks`），将新增的钩子点击 **信任**
 2. 如果此前把文件链接、`Long-Running Task Progress`、`File Editing` 写在了全局 `~/.codex/AGENTS.md` 里，建议删掉重复段落，避免非 GPT 模型收到两份规则、GPT 模型白耗 token
 
-## 自定义人设与共享规则（插件升级不丢失）
+## 自定义人设与共享规则（自动初始化，升级不丢失）
 
-无论用插件市场还是本地脚本安装，`codex-whisper` 都会优先读取用户覆盖目录 `~/.codex/codex-whisper/`（也可用环境变量 `CODEX_WHISPER_PROMPTS_DIR` 指定其他位置），再回退到插件内置目录：
-
-- 新增人设：直接创建 `~/.codex/codex-whisper/personas/deepseek-persona.md` 或 `claude-persona.md`，下轮对话立即生效
-- 覆盖内置人设：创建同名的 `~/.codex/codex-whisper/personas/gemini-persona.md`（放空文件即可关闭内置人设）
-- 覆盖非 GPT 共享规则：创建 `~/.codex/codex-whisper/shared/non-gpt.md`
+- **自动初始化**：通过插件市场安装后，只要首次触发钩子（无论当前是什么模型），就会自动把默认提示词初始化到 `~/.codex/codex-whisper/`；用 `node install.mjs` 安装时也会在安装阶段直接生成该目录（也可用环境变量 `CODEX_WHISPER_PROMPTS_DIR` 指定其他位置）
+- **直接可见可改**：
+  - `~/.codex/codex-whisper/personas/gemini-persona.md`（Gemini 默认人设，改完下轮立刻生效）
+  - `~/.codex/codex-whisper/shared/non-gpt.md`（合并后的非 GPT 共享规则）
+- **自由增删**：
+  - 新增 `deepseek-persona.md` / `claude-persona.md` 即插即用
+  - 直接删除 `gemini-persona.md` 即可关闭 Gemini 人设（不会偷偷回退到插件缓存）
+  - 删掉整个 `~/.codex/codex-whisper/` 目录，下次对话会自动重置为默认模板
 
 ## 运行测试
 

@@ -1,6 +1,6 @@
 {
   "name": "codex-whisper",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Model-aware Codex lifecycle hooks with dynamic <prefix>-persona.md matching and shared rules for non-GPT models while keeping GPT models untouched.",
   "author": {
     "name": "Jaxson Wang",

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // Injects shared non-GPT rules and dynamic <prefix>-persona.md prompts matched by model prefix.
+// Automatically seeds ~/.codex/codex-whisper/{shared,personas} on first run so users can see,
+// edit, add, or delete prompts directly without touching plugin cache files.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,11 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isNonGptModel, modelSlug, normalizeModel } from './lib/model-match.mjs';
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const BUILTIN_PROMPTS_ROOT = path.join(PLUGIN_ROOT, 'prompts');
 const PERSONA_SUFFIX = '-persona.md';
-
-function toArray(value) {
-  return Array.isArray(value) ? value : [value];
-}
 
 function isMainModule(metaUrl) {
   if (!process.argv[1]) return false;
@@ -41,51 +40,67 @@ function readTrimmed(filePath) {
   return fs.readFileSync(filePath, 'utf8').trim();
 }
 
-export function getDefaultPromptsRoots() {
-  const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-  const userRoot = process.env.CODEX_WHISPER_PROMPTS_DIR?.trim()
-    || path.join(codexHome, 'codex-whisper');
-  return [userRoot, path.join(PLUGIN_ROOT, 'prompts')];
-}
-
-function readSharedNonGpt(promptsRoots) {
-  for (const root of toArray(promptsRoots)) {
-    const filePath = path.join(root, 'shared/non-gpt.md');
-    try {
-      if (fs.statSync(filePath).isFile()) return fs.readFileSync(filePath, 'utf8').trim();
-    } catch {
-      // Fall through to the next prompts root.
+function copyDirectory(srcDir, destDir) {
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirectory(srcPath, destPath);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, destPath);
     }
   }
-  return '';
 }
 
-// Resolves the most specific <prefix>-persona.md across persona directories (earlier dirs win on ties).
-// An empty matching override file explicitly disables the persona for that prefix.
-export function resolvePersona(
-  model,
-  personasDirs = getDefaultPromptsRoots().map((root) => path.join(root, 'personas')),
+export function getUserPromptsRoot() {
+  const explicit = process.env.CODEX_WHISPER_PROMPTS_DIR?.trim();
+  if (explicit) return explicit;
+  const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  return path.join(codexHome, 'codex-whisper');
+}
+
+// Seeds userRoot from built-in defaults once on first run via atomic staging rename.
+// Existing directories are never overwritten so user edits, additions, and deletions persist.
+export function ensureUserPromptsRoot(
+  userRoot = getUserPromptsRoot(),
+  builtinRoot = BUILTIN_PROMPTS_ROOT,
 ) {
+  if (fs.existsSync(userRoot)) return userRoot;
+  try {
+    const parentDir = path.dirname(userRoot);
+    fs.mkdirSync(parentDir, { recursive: true });
+    const stagingDir = fs.mkdtempSync(path.join(parentDir, '.codex-whisper-init-'));
+    try {
+      copyDirectory(builtinRoot, stagingDir);
+      fs.renameSync(stagingDir, userRoot);
+    } catch (error) {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+      if (fs.existsSync(userRoot)) return userRoot;
+      throw error;
+    }
+    return userRoot;
+  } catch {
+    // Fall back to read-only built-in prompts if the user directory is unwritable.
+    return builtinRoot;
+  }
+}
+
+// Resolves the most specific <prefix>-persona.md in personasDir whose prefix matches model.
+export function resolvePersona(model, personasDir = path.join(ensureUserPromptsRoot(), 'personas')) {
   const normalized = normalizeModel(model);
   const slug = modelSlug(normalized);
-  if (!slug) return null;
+  if (!slug || !personasDir || !fs.existsSync(personasDir)) return null;
 
-  const byPrefix = new Map();
-  for (const dir of toArray(personasDirs)) {
-    if (!dir || !fs.existsSync(dir)) continue;
-    const entries = fs.readdirSync(dir, { withFileTypes: true })
-      .sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      if (!entry.name.toLowerCase().endsWith(PERSONA_SUFFIX)) continue;
-      if (!isReadableFile(dir, entry)) continue;
-      const prefix = entry.name.slice(0, -PERSONA_SUFFIX.length).trim().toLowerCase();
-      if (!prefix || byPrefix.has(prefix)) continue;
-      byPrefix.set(prefix, { name: entry.name, prefix, filePath: path.join(dir, entry.name) });
-    }
-  }
-
-  const candidates = [...byPrefix.values()]
-    .filter(({ prefix }) => normalized.startsWith(prefix) || slug.startsWith(prefix))
+  const candidates = fs.readdirSync(personasDir, { withFileTypes: true })
+    .filter((entry) => entry.name.toLowerCase().endsWith(PERSONA_SUFFIX) && isReadableFile(personasDir, entry))
+    .map((entry) => ({
+      name: entry.name,
+      prefix: entry.name.slice(0, -PERSONA_SUFFIX.length).trim().toLowerCase(),
+      filePath: path.join(personasDir, entry.name),
+    }))
+    .filter(({ prefix }) => Boolean(prefix) && (normalized.startsWith(prefix) || slug.startsWith(prefix)))
     .sort((a, b) => b.prefix.length - a.prefix.length || a.name.localeCompare(b.name));
 
   const best = candidates[0];
@@ -94,13 +109,13 @@ export function resolvePersona(
   return text ? { ...best, text } : null;
 }
 
-export function evaluateEvent(event, promptsRoots = getDefaultPromptsRoots()) {
+export function evaluateEvent(event, promptsRoot) {
+  const activeRoot = promptsRoot || ensureUserPromptsRoot();
   const eventName = event?.hook_event_name;
   const model = normalizeModel(event?.model);
   const isNonGpt = isNonGptModel(model);
-  const roots = toArray(promptsRoots);
-  const nonGptRules = () => readSharedNonGpt(roots);
-  const persona = () => resolvePersona(model, roots.map((root) => path.join(root, 'personas')))?.text ?? '';
+  const nonGptRules = () => readTrimmed(path.join(activeRoot, 'shared/non-gpt.md'));
+  const persona = () => resolvePersona(model, path.join(activeRoot, 'personas'))?.text ?? '';
 
   const parts = [];
   if (eventName === 'SessionStart' && !event.agent_id) {

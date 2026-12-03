@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Installs codex-whisper hooks into a layered directory under $CODEX_HOME/hooks/codex-whisper
-// and merges $CODEX_HOME/hooks.json safely.
+// Installs codex-whisper hooks into a layered directory under $CODEX_HOME/hooks/codex-whisper,
+// seeds editable user prompts in $CODEX_HOME/codex-whisper, and merges $CODEX_HOME/hooks.json safely.
 // Pass --with-gpt-taste to optionally wire the GPT-only bridge to upstream NB-Corp/gpt-with-taste.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ensureUserPromptsRoot } from './plugins/codex-whisper/hooks/scripts/model-rules.mjs';
 
 const REPO_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const CORE_SRC = path.join(REPO_ROOT, 'plugins/codex-whisper');
@@ -127,6 +128,12 @@ export function install({
   copyDirectory(path.join(CORE_SRC, 'hooks/scripts'), path.join(coreDir, 'hooks/scripts'));
   copyDirectory(path.join(CORE_SRC, 'prompts'), path.join(coreDir, 'prompts'));
 
+  // Seed visible, user-editable prompts in $CODEX_HOME/codex-whisper without overwriting existing edits.
+  const userPromptsDir = ensureUserPromptsRoot(
+    path.join(codexHome, 'codex-whisper'),
+    path.join(CORE_SRC, 'prompts'),
+  );
+
   const coreScript = path.join(coreDir, 'hooks/scripts/model-rules.mjs');
   const command = `${quoteArg(nodePath)} ${quoteArg(coreScript)}`;
   const hooksJsonPath = path.join(codexHome, 'hooks.json');
@@ -176,7 +183,7 @@ export function install({
   }
 
   fs.writeFileSync(hooksJsonPath, JSON.stringify(config, null, 2) + '\n', 'utf8');
-  return { installRoot, coreDir, bridgeDir, hooksJsonPath, command, gptTasteCommand, upstreamInfo };
+  return { installRoot, coreDir, bridgeDir, userPromptsDir, hooksJsonPath, command, gptTasteCommand, upstreamInfo };
 }
 
 function parseCliArgs(argv) {
@@ -217,6 +224,7 @@ if (isMainModule(import.meta.url)) {
   }
   const result = install(args);
   console.log(`Installed codex-whisper core into ${result.coreDir}`);
+  console.log(`User prompts ready at ${result.userPromptsDir}`);
   if (result.gptTasteCommand) {
     const action = result.upstreamInfo?.cloned ? 'Cloned' : 'Linked';
     console.log(`${action} upstream NB-Corp/gpt-with-taste at ${result.upstreamInfo?.dir}`);

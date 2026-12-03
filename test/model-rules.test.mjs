@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { install } from '../install.mjs';
-import { evaluateEvent, resolvePersona } from '../plugins/codex-whisper/hooks/scripts/model-rules.mjs';
+import { ensureUserPromptsRoot, evaluateEvent, resolvePersona } from '../plugins/codex-whisper/hooks/scripts/model-rules.mjs';
 import { evaluateBridge } from '../plugins/codex-whisper-gpt-taste/hooks/scripts/gpt-taste-bridge.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -101,6 +101,37 @@ test('excludes OpenAI GPT, Codex, o-series, provider-prefixed GPT, and missing m
   }
 });
 
+test('auto-seeds ~/.codex/codex-whisper on first run (even on GPT), persists edits/deletions, and resets if folder removed', () => {
+  const freshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-whisper-autoseed-'));
+  const seededRoot = path.join(freshHome, 'codex-whisper');
+  try {
+    assert.ok(!fs.existsSync(seededRoot));
+
+    // Even a GPT SessionStart triggers first-run seeding while still returning { continue: true }.
+    assert.deepEqual(
+      runCore({ hook_event_name: 'SessionStart', model: 'gpt-6.1-sol' }, { CODEX_HOME: freshHome }),
+      { continue: true }
+    );
+    assert.ok(fs.existsSync(path.join(seededRoot, 'shared/non-gpt.md')));
+    assert.ok(fs.existsSync(path.join(seededRoot, 'personas/gemini-persona.md')));
+
+    // Deleting gemini-persona.md genuinely disables it without falling back to plugin cache.
+    fs.rmSync(path.join(seededRoot, 'personas/gemini-persona.md'));
+    assert.deepEqual(
+      runCore({ hook_event_name: 'UserPromptSubmit', model: 'gemini-4-neon' }, { CODEX_HOME: freshHome }),
+      { continue: true }
+    );
+
+    // Deleting the entire folder cleanly resets defaults on the next run.
+    fs.rmSync(seededRoot, { recursive: true, force: true });
+    const restored = runCore({ hook_event_name: 'UserPromptSubmit', model: 'gemini-4-neon' }, { CODEX_HOME: freshHome });
+    assert.match(restored.hookSpecificOutput.additionalContext, /轻松搭子风/);
+    assert.ok(fs.existsSync(path.join(seededRoot, 'personas/gemini-persona.md')));
+  } finally {
+    fs.rmSync(freshHome, { recursive: true, force: true });
+  }
+});
+
 test('injects merged non-gpt.md and buddy persona for Gemini main threads including provider prefixes', () => {
   for (const model of ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'google/gemini-2.5-pro']) {
     const ss = runCore({ hook_event_name: 'SessionStart', model });
@@ -140,36 +171,29 @@ test('gives non-GPT subagents merged non-gpt.md without main persona', () => {
   assert.deepEqual(runCore({ hook_event_name: 'SessionStart', model: 'gemini-4-neon', agent_id: 'sub_1' }), { continue: true });
 });
 
-test('dynamically matches <prefix>-persona.md, prefers longest prefix, and supports user overlays & empty opt-out', () => {
-  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-whisper-overlay-'));
-  const userPersonas = path.join(tempHome, 'codex-whisper/personas');
+test('dynamically matches <prefix>-persona.md, prefers longest prefix, and supports empty-file opt-out', () => {
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-whisper-personas-'));
+  const userRoot = ensureUserPromptsRoot(path.join(tempHome, 'codex-whisper'));
+  const userPersonas = path.join(userRoot, 'personas');
   try {
-    fs.mkdirSync(userPersonas, { recursive: true });
     fs.writeFileSync(path.join(userPersonas, 'deepseek-persona.md'), 'DeepSeek buddy persona');
     fs.writeFileSync(path.join(userPersonas, 'gemini-4-neon-persona.md'), 'Neon special persona');
     fs.writeFileSync(path.join(userPersonas, 'gemini-4-carbon-persona.md'), '   \n  ');
 
-    // DeepSeek picks up user-defined deepseek-persona.md seamlessly in plugin mode.
     const dsPrompt = runCore({ hook_event_name: 'UserPromptSubmit', model: 'deepseek-v4.1-flash' }, { CODEX_HOME: tempHome });
     assert.equal(dsPrompt.hookSpecificOutput.additionalContext, 'DeepSeek buddy persona');
 
-    // Longest prefix wins for gemini-4-neon, while gemini-4-hydrogen still uses built-in gemini-persona.md.
     const neonPrompt = runCore({ hook_event_name: 'UserPromptSubmit', model: 'gemini-4-neon' }, { CODEX_HOME: tempHome });
     assert.equal(neonPrompt.hookSpecificOutput.additionalContext, 'Neon special persona');
 
     const hydrogenPrompt = runCore({ hook_event_name: 'UserPromptSubmit', model: 'gemini-4-hydrogen' }, { CODEX_HOME: tempHome });
     assert.match(hydrogenPrompt.hookSpecificOutput.additionalContext, /轻松搭子风/);
 
-    // Empty gemini-4-carbon-persona.md explicitly opts gemini-4-carbon out of built-in gemini-persona.md.
     const carbonPrompt = runCore({ hook_event_name: 'UserPromptSubmit', model: 'gemini-4-carbon' }, { CODEX_HOME: tempHome });
     assert.deepEqual(carbonPrompt, { continue: true });
 
-    // Unit-level resolvePersona + evaluateEvent check with explicit prompt dirs.
     assert.equal(resolvePersona('deepseek/deepseek-r1', userPersonas)?.text, 'DeepSeek buddy persona');
-    const dsSession = evaluateEvent(
-      { hook_event_name: 'SessionStart', model: 'deepseek-v4.1-flash' },
-      [path.join(tempHome, 'codex-whisper'), path.join(corePluginRoot, 'prompts')]
-    );
+    const dsSession = evaluateEvent({ hook_event_name: 'SessionStart', model: 'deepseek-v4.1-flash' }, userRoot);
     assert.match(dsSession.hookSpecificOutput.additionalContext, /## File Editing/);
     assert.match(dsSession.hookSpecificOutput.additionalContext, /DeepSeek buddy persona/);
   } finally {
@@ -233,7 +257,7 @@ test('zero-copy gpt-taste bridge no-ops without upstream, skips non-GPT, and del
   }
 });
 
-test('install.mjs uses layered dirs, wires optional upstream bridge without copying prompts, and works through symlinks', () => {
+test('install.mjs seeds $CODEX_HOME/codex-whisper immediately, wires optional bridge, and works through symlinks', () => {
   const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-whisper-install-'));
   const mockUpstream = createMockUpstreamGptTaste();
   try {
@@ -249,17 +273,19 @@ test('install.mjs uses layered dirs, wires optional upstream bridge without copy
 
     const first = install({ codexHome: tempHome });
     assert.equal(first.gptTasteCommand, null);
-    assert.ok(fs.existsSync(path.join(first.coreDir, 'prompts/shared/non-gpt.md')));
-    assert.ok(fs.existsSync(path.join(first.coreDir, 'prompts/personas/gemini-persona.md')));
+    assert.ok(fs.existsSync(path.join(first.userPromptsDir, 'shared/non-gpt.md')));
+    assert.ok(fs.existsSync(path.join(first.userPromptsDir, 'personas/gemini-persona.md')));
     assert.ok(!fs.existsSync(first.bridgeDir));
 
-    // Add a user custom persona and ensure upgrading preserves it.
-    const customPersona = path.join(first.coreDir, 'prompts/personas/deepseek-persona.md');
+    // Edit user prompts and add a custom persona; reinstalling must preserve them.
+    const customPersona = path.join(first.userPromptsDir, 'personas/deepseek-persona.md');
     fs.writeFileSync(customPersona, 'Custom DeepSeek vibe');
+    fs.writeFileSync(path.join(first.userPromptsDir, 'personas/gemini-persona.md'), 'My custom Gemini');
 
     const withBridge = install({ codexHome: tempHome, withGptTaste: true, gptTasteDir: mockUpstream });
     assert.ok(withBridge.gptTasteCommand);
     assert.equal(fs.readFileSync(customPersona, 'utf8'), 'Custom DeepSeek vibe');
+    assert.equal(fs.readFileSync(path.join(first.userPromptsDir, 'personas/gemini-persona.md'), 'utf8'), 'My custom Gemini');
     assert.ok(!fs.existsSync(path.join(withBridge.bridgeDir, 'prompts')), 'bridge must not vendor prompts');
 
     const parsed = JSON.parse(fs.readFileSync(hooksJson, 'utf8'));
@@ -306,7 +332,6 @@ test('Codex marketplace lists core & zero-copy bridge plugins with valid assets 
     ]
   );
 
-  // Guardrail: verify zero third-party prompt files are bundled in the bridge plugin.
   assert.ok(!fs.existsSync(path.join(bridgePluginRoot, 'prompts')));
 
   const mockUpstream = createMockUpstreamGptTaste();
