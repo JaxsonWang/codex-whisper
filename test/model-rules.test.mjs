@@ -7,7 +7,8 @@ import { execFileSync, execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { install } from '../install.mjs';
 import { ensureUserPromptsRoot, evaluateEvent, resolvePersona } from '../plugins/codex-whisper/hooks/scripts/model-rules.mjs';
-import { evaluateBridge } from '../plugins/codex-whisper-gpt-taste/hooks/scripts/gpt-taste-bridge.mjs';
+import { ensureUpstreamDir, evaluateBridge } from '../plugins/codex-whisper-gpt-taste/hooks/scripts/gpt-taste-bridge.mjs';
+import { pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const corePluginRoot = path.join(root, 'plugins/codex-whisper');
@@ -23,6 +24,8 @@ const isolatedEnv = (extra = {}) => ({
   CODEX_HOME: emptyCodexHome,
   CODEX_WHISPER_PROMPTS_DIR: '',
   GPT_WITH_TASTE_DIR: '',
+  GPT_WITH_TASTE_AUTO_CLONE: '0',
+  GPT_WITH_TASTE_REPO: '',
   ...extra,
 });
 
@@ -87,6 +90,21 @@ function createMockUpstreamGptTaste() {
     '}',
   ].join('\n'));
   return dir;
+}
+
+function createMockUpstreamGitRepo() {
+  const repoDir = createMockUpstreamGptTaste();
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore', env: gitEnv });
+  execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore', env: gitEnv });
+  execFileSync('git', ['commit', '-m', 'init mock upstream'], { cwd: repoDir, stdio: 'ignore', env: gitEnv });
+  return repoDir;
 }
 
 test('excludes OpenAI GPT, Codex, o-series, provider-prefixed GPT, and missing models', () => {
@@ -253,6 +271,107 @@ test('zero-copy gpt-taste bridge no-ops without upstream, skips non-GPT, and del
     assert.deepEqual(waitTimeout, { continue: true });
   } finally {
     fs.rmSync(mockUpstream, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('gpt-taste bridge auto-clones upstream on first GPT run, warms up on non-GPT SessionStart, and respects cooldown/opt-out', async () => {
+  const repoDir = createMockUpstreamGitRepo();
+  const repoUrl = pathToFileURL(repoDir).href;
+  const gptHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-whisper-autoclone-gpt-'));
+  const nonGptHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-whisper-autoclone-nongpt-'));
+  const failHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-whisper-autoclone-fail-'));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-whisper-autoclone-state-'));
+  try {
+    // 1. GPT SessionStart synchronously clones upstream and immediately returns main.md.
+    const gptOut = runBridge({ hook_event_name: 'SessionStart', model: 'gpt-6.1-sol' }, {
+      CODEX_HOME: gptHome,
+      PLUGIN_DATA: stateDir,
+      GPT_WITH_TASTE_AUTO_CLONE: '1',
+      GPT_WITH_TASTE_REPO: repoUrl,
+    });
+    assert.equal(gptOut.hookSpecificOutput.additionalContext, '# Mock Upstream Main Prompt');
+    assert.ok(fs.existsSync(path.join(gptHome, 'gpt-with-taste/prompts/main.md')));
+    assert.equal(fs.readdirSync(gptHome).filter((n) => n.startsWith('.gpt-with-taste-tmp-')).length, 0);
+
+    // 2. Non-GPT SessionStart returns immediately with no context, and warms up upstream in background.
+    const nonGptOut = runBridge({ hook_event_name: 'SessionStart', model: 'gemini-4-neon' }, {
+      CODEX_HOME: nonGptHome,
+      PLUGIN_DATA: stateDir,
+      GPT_WITH_TASTE_AUTO_CLONE: '1',
+      GPT_WITH_TASTE_REPO: repoUrl,
+    });
+    assert.deepEqual(nonGptOut, { continue: true });
+
+    const warmedDir = path.join(nonGptHome, 'gpt-with-taste/prompts/main.md');
+    const deadline = Date.now() + 8000;
+    while (!fs.existsSync(warmedDir) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(fs.existsSync(warmedDir), 'background warm-up should clone upstream for future GPT turns');
+
+    // 3. Explicit non-existent GPT_WITH_TASTE_DIR does not silently clone default location.
+    const missingExplicitOut = runBridge({ hook_event_name: 'SessionStart', model: 'gpt-6.1-sol' }, {
+      CODEX_HOME: failHome,
+      PLUGIN_DATA: stateDir,
+      GPT_WITH_TASTE_DIR: path.join(failHome, 'does-not-exist'),
+      GPT_WITH_TASTE_AUTO_CLONE: '1',
+      GPT_WITH_TASTE_REPO: repoUrl,
+    });
+    assert.deepEqual(missingExplicitOut, { continue: true });
+    assert.ok(!fs.existsSync(path.join(failHome, 'gpt-with-taste')));
+
+    // 4. Failed clone returns cleanly, records cooldown (blocking immediate retry), and retries once cooldown is 0.
+    const badRepoOut = runBridge({ hook_event_name: 'SessionStart', model: 'gpt-6.1-sol' }, {
+      CODEX_HOME: failHome,
+      PLUGIN_DATA: stateDir,
+      GPT_WITH_TASTE_AUTO_CLONE: '1',
+      GPT_WITH_TASTE_REPO: pathToFileURL(path.join(failHome, 'missing-repo')).href,
+      GPT_WITH_TASTE_RETRY_COOLDOWN_MS: '60000',
+    });
+    assert.deepEqual(badRepoOut, { continue: true });
+    assert.ok(!fs.existsSync(path.join(failHome, 'gpt-with-taste')));
+    assert.equal(fs.readdirSync(failHome).filter((n) => n.startsWith('.gpt-with-taste-tmp-')).length, 0);
+
+    // During cooldown, even with a valid repo URL, auto-clone is skipped so broken networks never lag every turn.
+    const duringCooldown = runBridge({ hook_event_name: 'SessionStart', model: 'gpt-6.1-sol' }, {
+      CODEX_HOME: failHome,
+      PLUGIN_DATA: stateDir,
+      GPT_WITH_TASTE_AUTO_CLONE: '1',
+      GPT_WITH_TASTE_REPO: repoUrl,
+      GPT_WITH_TASTE_RETRY_COOLDOWN_MS: '60000',
+    });
+    assert.deepEqual(duringCooldown, { continue: true });
+    assert.ok(!fs.existsSync(path.join(failHome, 'gpt-with-taste')));
+
+    // Once cooldown expires (0ms), clone succeeds cleanly and clears cooldown.
+    const afterCooldown = runBridge({ hook_event_name: 'SessionStart', model: 'gpt-6.1-sol' }, {
+      CODEX_HOME: failHome,
+      PLUGIN_DATA: stateDir,
+      GPT_WITH_TASTE_AUTO_CLONE: '1',
+      GPT_WITH_TASTE_REPO: repoUrl,
+      GPT_WITH_TASTE_RETRY_COOLDOWN_MS: '0',
+    });
+    assert.equal(afterCooldown.hookSpecificOutput.additionalContext, '# Mock Upstream Main Prompt');
+    assert.equal(fs.readdirSync(stateDir).filter((n) => n.endsWith('.lock')).length, 0);
+
+    // 5. Programmatic ensureUpstreamDir respects autoClone: false.
+    const optOutHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-whisper-optout-'));
+    const prevCodexHome = process.env.CODEX_HOME;
+    try {
+      process.env.CODEX_HOME = optOutHome;
+      assert.equal(ensureUpstreamDir({ autoClone: false, repoUrl, dataDir: stateDir }), null);
+      assert.ok(!fs.existsSync(path.join(optOutHome, 'gpt-with-taste')));
+    } finally {
+      if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = prevCodexHome;
+      fs.rmSync(optOutHome, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+    fs.rmSync(gptHome, { recursive: true, force: true });
+    fs.rmSync(nonGptHome, { recursive: true, force: true });
+    fs.rmSync(failHome, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });

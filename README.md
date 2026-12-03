@@ -9,13 +9,13 @@ Give every model in Codex its own voice and reflexes — modular lifecycle hooks
 | 插件 | 定位 | 适用模型 | 说明 |
 | --- | --- | --- | --- |
 | `codex-whisper` | 核心插件（推荐） | 非 GPT 模型（`gemini-*`、`claude-*`、`deepseek-*` 等） | 合并注入 `non-gpt.md`（文件链接 + 长任务进度 + `apply_patch` 编辑规则），并按 `<prefix>-persona.md` 动态加载人设 |
-| `codex-whisper-gpt-taste` | 可选桥接插件 | 仅 OpenAI 原生模型（`gpt-*`、`codex-*`、`o1`/`o3`/`o4` 等） | 不内置第三方提示词，仅在 GPT 模型下按需调用本机官方 `~/.codex/gpt-with-taste`；非 GPT 模型零感知、零 token 消耗 |
+| `codex-whisper-gpt-taste` | 可选桥接插件 | 仅 OpenAI 原生模型（`gpt-*`、`codex-*`、`o1`/`o3`/`o4` 等） | 不内置第三方提示词，首次触发自动从官方上游浅克隆到 `~/.codex/gpt-with-taste`，仅在 GPT 模型下委托调用；非 GPT 模型零注入、零阻塞 |
 
 ## 分流细节
 
 | 模型族                                                   | `SessionStart`（开新对话 / 恢复 / 压缩）                                | `UserPromptSubmit`（每轮发消息） | `SubagentStart`（子代理）     |
 | -------------------------------------------------------- | ----------------------------------------------------------------------- | -------------------------------- | ----------------------------- |
-| **OpenAI 原生**（`gpt-*`、`codex-*`、`o1`/`o3`/`o4` 等） | 核心插件跳过；若装了可选桥接插件且本机有官方 `gpt-with-taste` 则加载 `main.md` | 若启用桥接则委托上游 `steer.mjs` | 若启用桥接则加载 `sub.md` + 上游 `sub-steer` |
+| **OpenAI 原生**（`gpt-*`、`codex-*`、`o1`/`o3`/`o4` 等） | 核心插件跳过；若装了可选桥接插件则自动拉取（如缺失）并加载上游 `main.md` | 若启用桥接则委托上游 `steer.mjs` | 若启用桥接则加载 `sub.md` + 上游 `sub-steer` |
 | **Gemini**（`gemini-*`）                                 | 注入 `shared/non-gpt.md` + 命中的 `personas/gemini*-persona.md`         | 仅追加命中的人设                 | 仅注入 `shared/non-gpt.md`    |
 | **DeepSeek / Claude 等其他非 GPT**                       | 注入 `shared/non-gpt.md` + 命中的 `personas/<prefix>-persona.md`（如有） | 若命中人设则追加，否则跳过       | 仅注入 `shared/non-gpt.md`    |
 
@@ -76,12 +76,14 @@ codex plugin add codex-whisper@codex-whisper
 如果你还想**可选开启**仅限 GPT 模型的 [GPT with Taste](https://github.com/NB-Corp/gpt-with-taste)：
 
 ```bash
-# 3. 从官方上游克隆 gpt-with-taste 到默认位置（若本机已有可跳过）
-git clone --depth 1 https://github.com/NB-Corp/gpt-with-taste.git ~/.codex/gpt-with-taste
-
-# 4. 安装轻量 GPT-only 桥接插件
+# 3. 直接安装轻量 GPT-only 桥接插件（无需手动 clone）
 codex plugin add codex-whisper-gpt-taste@codex-whisper
 ```
+
+装完并信任钩子后，桥接插件在首次触发时会自动把官方 `NB-Corp/gpt-with-taste` 浅克隆到 `~/.codex/gpt-with-taste`（仓库本体依然零搬运）：
+- **GPT 会话首次触发**：原子拉取并立刻生效，带跨进程锁、20 秒超时保护与失败 10 分钟冷却，断网也不会拖慢后续对话
+- **非 GPT 会话首次 `SessionStart`**：直接零延迟返回，并在后台静默预热拉取，后续切到 GPT 模型即可秒开
+- 支持通过环境变量微调：`GPT_WITH_TASTE_DIR`（指定已有目录）、`GPT_WITH_TASTE_REPO`（指定镜像地址）、`GPT_WITH_TASTE_AUTO_CLONE=0`（关闭自动拉取）
 
 更新插件市场快照：
 

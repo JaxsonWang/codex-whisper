@@ -17,10 +17,10 @@ const WAIT_TOOL_MATCHER = '^(?:(?:multi_agent_v1|collaboration)\\.?)?wait_agent$
 
 const CORE_EVENTS = ['SessionStart', 'UserPromptSubmit', 'SubagentStart'];
 const BRIDGE_EVENTS = [
-  { eventName: 'SessionStart', additionalContextLimit: 10000 },
-  { eventName: 'UserPromptSubmit' },
-  { eventName: 'SubagentStart', additionalContextLimit: 10000 },
-  { eventName: 'PostToolUse', matcher: WAIT_TOOL_MATCHER },
+  { eventName: 'SessionStart', additionalContextLimit: 10000, timeout: 30 },
+  { eventName: 'UserPromptSubmit', timeout: 30 },
+  { eventName: 'SubagentStart', additionalContextLimit: 10000, timeout: 30 },
+  { eventName: 'PostToolUse', matcher: WAIT_TOOL_MATCHER, timeout: 15 },
 ];
 
 function isMainModule(metaUrl) {
@@ -57,9 +57,9 @@ function isMatchingHandler(handler, scriptNames) {
     && names.some((name) => handler.command.includes(name));
 }
 
-function upsertHandler(config, { eventName, matcher, command, additionalContextLimit }, scriptNames) {
+function upsertHandler(config, { eventName, matcher, command, additionalContextLimit, timeout = 15 }, scriptNames) {
   if (!Array.isArray(config.hooks[eventName])) config.hooks[eventName] = [];
-  const handlerPayload = { type: 'command', command, timeout: 15 };
+  const handlerPayload = { type: 'command', command, timeout };
   if (typeof additionalContextLimit === 'number') {
     handlerPayload.additionalContextLimit = additionalContextLimit;
   }
